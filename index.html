@@ -94,7 +94,7 @@
     <button id="btnIndex" class="prim">Relire le signet</button>
     <button id="btnStop" disabled="disabled">Arrêter</button>
   </div>
-  <div id="progres"></div>
+  <div id="progres">Démarrage… (si ce message reste affiché, le script de la page ne s'est pas lancé)</div>
   <div id="nb"></div>
   <ul id="res" class="res"></ul>
   <div style="text-align:center;margin:6px 0"><button id="btnPlus" style="display:none">Plus de résultats</button></div>
@@ -103,7 +103,7 @@
       <button id="btnCopier" style="margin-left:8px">Copier</button></div>
     <textarea id="diagTxt" readonly="readonly"></textarea>
   </div>
-  <div class="pied"><span id="version">v0.7 – lecture seule, aucune sauvegarde</span><span><a id="lienConfig">Réglage</a> · <a id="lienDiag">Diagnostic</a></span></div>
+  <div class="pied"><span id="version">v0.8 – lecture seule, aucune sauvegarde</span><span><a id="lienConfig">Réglage</a> · <a id="lienDiag">Diagnostic</a></span></div>
 </div>
 
 <script type="text/javascript">
@@ -146,7 +146,7 @@
     majDiag();
   }
   function majDiag() {
-    var t = "Plateforme 3DSpace : " + (S.space || "?") + "\nContexte : " + (S.ctx || "(aucun)") +
+    var t = (S.env0 || "") + "\nPlateforme 3DSpace : " + (S.space || "?") + "\nContexte : " + (S.ctx || "(aucun)") +
       "\nSignet racine : " + S.root + "\nPagination : " + (S.noPaging ? "non" : "oui") +
       "\nIndex : " + S.items.length + " elements, " + Object.keys(S.folders).length + " dossiers\n\n--- Journal ---\n" +
       S.diag.join("\n") + "\n\n--- 1re reponse du signet racine (extrait) ---\n" +
@@ -657,8 +657,11 @@
       return;
     }
     etat("Connexion à la plateforme…");
+    progres("Chargement des modules 3DEXPERIENCE…");
+    log("Chargement des modules DS (WAFData, i3DXCompassServices)");
     window.require(["DS/WAFData/WAFData", "DS/i3DXCompassServices/i3DXCompassServices"], function (WAF, Compass) {
       S.WAF = WAF;
+      log("Modules DS charges"); progres("Connexion à 3DSpace…");
       var pid = "";
       try { pid = widget.getValue("x3dPlatformId") || ""; } catch (e) {}
       S.pid = pid;
@@ -669,7 +672,7 @@
         S.searchUrl = su; log("3DSearch : " + (su || "introuvable"));
         return trouverContexte();
       }).then(function (ctx) {
-        S.ctx = ctx; log("Contexte : " + (ctx || "aucun"));
+        S.ctx = ctx; S.connecte = true; log("Contexte : " + (ctx || "aucun"));
         apresConnexion();
       }).catch(function (e) {
         etat(""); progres("Connexion impossible : " + e.message, true); log("Echec connexion : " + e.message);
@@ -753,6 +756,17 @@
 
   // Attente de l'objet "widget" fourni par 3DDashboard
   var essais = 0;
+  progres("Script lancé, recherche de l'environnement 3DEXPERIENCE…");
+  S.env0 = "Page : " + window.location.href + "\nObjet widget : " + (window.widget ? "oui" : "non") +
+    "\nrequire : " + (typeof window.require) + "\nDans un cadre : " + (window.top !== window.self ? "oui" : "non");
+  log("Environnement -> " + S.env0.replace(/\n/g, " | "));
+  setTimeout(function () {
+    if (!S.demo && !S.connecte) {
+      progres("Pas de réponse de 3DEXPERIENCE après 20 s. Ouvre « Diagnostic » en bas et envoie-moi le contenu.", true);
+      log("Chien de garde : pas de connexion apres 20 s (" + S.env0.replace(/\n/g, " | ") + ")");
+      $("diag").style.display = "block";
+    }
+  }, 20000);
   (function attendre() {
     if (paramUrl("demo")) { demarrerDemo(); return; } // ?demo=1 : test de la recherche sans signet
     if (typeof window.require === "function") {
