@@ -8,12 +8,15 @@ Widget 3DEXPERIENCE à ouvrir avec **Run Your App** : il lit un signet du Bookma
 
 ## Utilisation
 
-1. Dans 3DDashboard, ajouter le widget **Run Your App** avec l'adresse de `index.html` (GitHub Pages de ce dépôt).
-2. Dans les préférences du widget, renseigner :
-   - **ID du signet racine** : l'`objectId` du signet (visible dans le lien « Copier le lien » du Bookmark Editor) ;
-   - **Adresse du 3DDashboard** : par exemple `https://serveur/3ddashboard` ;
-   - **Contexte de sécurité** : facultatif, `Rôle.Organisation.Collabspace` (sinon récupéré automatiquement).
-3. Recharger le widget.
+Les réglages passent dans le lien du widget (Run Your App n'affiche que la préférence « URL du widget ») :
+
+```
+https://<adresse-de-la-page>/?signet=<objectId>&dashboard=<adresse du 3DDashboard encodée>&env=OnPremise
+```
+
+Le plus simple : ouvrir la page, cliquer sur **Réglage**, coller le lien du signet racine (Bookmark Editor : clic droit > Copier le lien). La page génère le lien complet à mettre dans Run Your App.
+
+Paramètres possibles : `signet` (obligatoire), `dashboard` (obligatoire), `env` (défaut `OnPremise`), `ctx` (contexte de sécurité `Rôle.Organisation.Collabspace`, sinon automatique), `space` (adresse 3DSpace, sinon automatique).
 
 Ouverte hors de 3DDashboard, la page fonctionne en **mode démo** avec une arborescence fictive.
 

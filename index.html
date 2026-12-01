@@ -53,6 +53,10 @@
   mark { background: #fde9a6; padding: 0; }
   #diag { display: none; margin-top: 10px; border-top: 1px solid #e2e4e3; padding-top: 6px; }
   #diag textarea { width: 100%; height: 180px; font-family: Consolas, monospace; font-size: 11px; }
+  #config { display: none; border: 1px solid #368ec4; background: #f4f9fc; border-radius: 3px; padding: 8px; margin: 6px 0; }
+  #config p { margin: 0 0 6px 0; }
+  #config input { width: 100%; padding: 5px 7px; margin-bottom: 6px; border: 1px solid #b4b6ba; border-radius: 3px; font-size: 12px; }
+  #configMsg { font-size: 12px; color: #c52e2e; min-height: 14px; }
   .pied { margin-top: 8px; font-size: 11px; color: #b4b6ba; display: flex; justify-content: space-between; }
   .pied a { color: #77797c; cursor: pointer; }
 </style>
@@ -62,6 +66,16 @@
   <div class="tete">
     <h1 id="titre">Recherche dans un signet</h1>
     <div id="etat">Chargement…</div>
+  </div>
+  <div id="config">
+    <p><b>Réglage</b> – colle le lien du signet racine (Bookmark Editor : clic droit sur le dossier &gt; Copier le lien) :</p>
+    <input id="lienSignet" type="text" placeholder="https://.../3ddashboard#app:ENOFOL3_AP/content:X3DContentId=..." />
+    <div id="configMsg"></div>
+    <div id="configRes" style="display:none">
+      <p>Lien à mettre dans <b>Run Your App</b> (préférence « URL du widget ») :</p>
+      <input id="urlWidget" type="text" readonly="readonly" />
+      <button id="btnCopierUrl" class="prim">Copier le lien</button>
+    </div>
   </div>
   <div class="barre">
     <input id="q" type="text" placeholder="Nom, référence, description… (plusieurs mots possibles)" />
@@ -83,7 +97,7 @@
       <button id="btnCopier" style="margin-left:8px">Copier</button></div>
     <textarea id="diagTxt" readonly="readonly"></textarea>
   </div>
-  <div class="pied"><span id="version">v0.4 (test, sans Excel) – aucune sauvegarde</span><a id="lienDiag">Diagnostic</a></div>
+  <div class="pied"><span id="version">v0.5 – lecture seule, aucune sauvegarde</span><span><a id="lienConfig">Réglage</a> · <a id="lienDiag">Diagnostic</a></span></div>
 </div>
 
 <script type="text/javascript">
@@ -105,7 +119,17 @@
   };
 
   function $(id) { return document.getElementById(id); }
+  var PARAMS = { RootBookmarkId: "signet", DashboardUrl: "dashboard", EnvId: "env", SecurityContext: "ctx", SpaceUrl: "space" };
+  function paramUrl(cle) {
+    try {
+      var q = new URLSearchParams(window.location.search);
+      var v = q.get(cle);
+      return v && v.trim() ? v.trim() : "";
+    } catch (e) { return ""; }
+  }
   function pref(nom, defaut) {
+    var u = PARAMS[nom] ? paramUrl(PARAMS[nom]) : "";
+    if (u) return u;
     try { var v = window.widget && widget.getValue ? widget.getValue(nom) : null; if (v !== null && v !== undefined && String(v).trim() !== "") return String(v).trim(); } catch (e) {}
     return defaut;
   }
@@ -438,7 +462,39 @@
     S.dash = pref("DashboardUrl", "").replace(/[#\/]+$/, "");
     S.env = pref("EnvId", "OnPremise");
   }
+  function analyserLien(l) {
+    l = String(l || "").trim();
+    var i = l.indexOf("#");
+    if (i < 0) throw new Error("ce n'est pas un lien 3DDashboard");
+    var dash = l.slice(0, i).replace(/\/+$/, "");
+    var m = /X3DContentId=([^&\/]+)/.exec(l);
+    if (!m) throw new Error("le lien ne contient pas X3DContentId");
+    var js = JSON.parse(decodeURIComponent(m[1]));
+    var it = js && js.data && js.data.items && js.data.items[0];
+    if (!it || !it.objectId) throw new Error("objectId introuvable dans le lien");
+    return { dash: dash, id: it.objectId, env: it.envId || "OnPremise" };
+  }
+  function urlWidget(r) {
+    var base = window.location.href.split("#")[0].split("?")[0];
+    return base + "?signet=" + encodeURIComponent(r.id) + "&dashboard=" + encodeURIComponent(r.dash) + "&env=" + encodeURIComponent(r.env);
+  }
+  function montrerConfig() { $("config").style.display = "block"; }
   function brancherUI() {
+    $("lienConfig").onclick = function () { var c = $("config"); c.style.display = c.style.display === "block" ? "none" : "block"; };
+    $("lienSignet").oninput = function () {
+      $("configRes").style.display = "none"; $("configMsg").textContent = "";
+      if (!this.value.trim()) return;
+      try {
+        var r = analyserLien(this.value);
+        $("urlWidget").value = urlWidget(r);
+        $("configRes").style.display = "block";
+      } catch (e) { $("configMsg").textContent = "Lien non reconnu : " + e.message; }
+    };
+    $("btnCopierUrl").onclick = function () {
+      var t = $("urlWidget"); t.select();
+      try { if (navigator.clipboard) navigator.clipboard.writeText(t.value); else document.execCommand("copy"); } catch (e) { document.execCommand("copy"); }
+      this.textContent = "Copié !";
+    };
     var minuterie = null;
     $("q").oninput = function () { clearTimeout(minuterie); minuterie = setTimeout(rechercher, 150); };
     $("filtre").onchange = rechercher;
@@ -462,8 +518,8 @@
     lireReglages(); brancherUI();
     if (!S.root || !S.dash) {
       etat("");
-      progres("Réglages à faire : ouvre les préférences du widget (menu du widget > Préférences) et renseigne " +
-        "l'ID du signet racine et l'adresse du 3DDashboard, puis recharge le widget.", true);
+      progres("Réglage à faire : colle ci-dessus le lien du signet racine, puis mets le lien généré dans Run Your App.", true);
+      montrerConfig();
       return;
     }
     etat("Connexion à la plateforme…");
@@ -530,6 +586,7 @@
   function demarrerDemo() {
     if (S.demarre) return; S.demarre = true; S.demo = true;
     lireReglages(); brancherUI();
+    if (!S.root) montrerConfig();
     S.root = S.root || "DEMORACINE"; S.dash = S.dash || "https://exemple.invalid/3ddashboard";
     S.space = "(démo)"; S.ctx = "";
     log("Mode demo : page ouverte hors 3DDashboard");
@@ -539,9 +596,10 @@
   // Attente de l'objet "widget" fourni par 3DDashboard
   var essais = 0;
   (function attendre() {
-    if (window.widget && typeof widget.addEvent === "function" && typeof window.require === "function") {
-      widget.addEvent("onLoad", demarrerWidget);
-      setTimeout(demarrerWidget, 1500); // si onLoad est deja passe
+    if (typeof window.require === "function") {
+      var aWidget = window.widget && typeof widget.addEvent === "function";
+      if (aWidget) widget.addEvent("onLoad", demarrerWidget);
+      setTimeout(demarrerWidget, aWidget ? 1500 : 300); // si onLoad est deja passe ou absent
       return;
     }
     if (++essais > 30) { demarrerDemo(); return; }
