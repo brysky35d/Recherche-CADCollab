@@ -1,0 +1,554 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:widget="http://www.netvibes.com/ns/">
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
+<title>Recherche dans un signet</title>
+<meta name="author" content="Recherche dans les signets" />
+<meta name="description" content="Recherche dans un signet du Bookmark Editor (lecture seule) et ouverture du signet trouve" />
+<meta name="apiVersion" content="1.0" />
+<meta name="debugMode" content="false" />
+<meta name="strictMode" content="false" />
+
+<widget:preferences>
+  <widget:preference type="text" name="SecurityContext" label="Contexte de sécurité (Rôle.Organisation.Collabspace, vide = automatique)" defaultValue="" />
+  <widget:preference type="text" name="RootBookmarkId" label="ID du signet racine" defaultValue="" />
+  <widget:preference type="text" name="DashboardUrl" label="Adresse du 3DDashboard (ex. https://serveur/3ddashboard)" defaultValue="" />
+  <widget:preference type="text" name="EnvId" label="envId des liens" defaultValue="OnPremise" />
+  <widget:preference type="text" name="SpaceUrl" label="Adresse 3DSpace (vide = automatique)" defaultValue="" />
+</widget:preferences>
+
+<style type="text/css">
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Segoe UI", Arial, sans-serif; font-size: 13px; color: #3d3d3d; background: #fff; }
+  #app { padding: 8px 10px; }
+  .tete { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .tete h1 { font-size: 15px; margin: 0; color: #005686; }
+  #etat { font-size: 12px; color: #77797c; }
+  .barre { display: flex; gap: 6px; margin: 8px 0 4px 0; flex-wrap: wrap; }
+  #q { flex: 1 1 220px; padding: 6px 8px; font-size: 14px; border: 1px solid #b4b6ba; border-radius: 3px; }
+  #q:focus { outline: none; border-color: #368ec4; box-shadow: 0 0 0 2px rgba(54,142,196,.2); }
+  select, button { font: inherit; padding: 5px 9px; border: 1px solid #b4b6ba; border-radius: 3px; background: #f4f5f6; cursor: pointer; }
+  button:hover { background: #e2e4e3; }
+  button.prim { background: #368ec4; border-color: #368ec4; color: #fff; }
+  button.prim:hover { background: #005686; }
+  button:disabled { opacity: .5; cursor: default; }
+  #progres { font-size: 12px; color: #005686; min-height: 16px; }
+  #progres.err { color: #c52e2e; }
+  #nb { font-size: 12px; color: #77797c; margin: 4px 0; }
+  ul.res { list-style: none; margin: 0; padding: 0; }
+  ul.res li { border-top: 1px solid #e2e4e3; padding: 6px 2px; display: flex; gap: 8px; align-items: flex-start; }
+  ul.res li:hover { background: #f4f9fc; }
+  .ico { width: 18px; text-align: center; flex: 0 0 18px; padding-top: 1px; }
+  .corps { flex: 1 1 auto; min-width: 0; }
+  .nom { font-weight: 600; word-break: break-word; }
+  .nom small { font-weight: normal; color: #77797c; }
+  .meta { font-size: 12px; color: #77797c; word-break: break-word; }
+  .chemin { font-size: 12px; margin-top: 2px; }
+  .chemin a { color: #368ec4; text-decoration: none; cursor: pointer; }
+  .chemin a:hover { text-decoration: underline; }
+  .chemin span.sep { color: #b4b6ba; margin: 0 3px; }
+  .act { flex: 0 0 auto; display: flex; flex-direction: column; gap: 3px; }
+  .act button { font-size: 12px; padding: 3px 7px; white-space: nowrap; }
+  mark { background: #fde9a6; padding: 0; }
+  #diag { display: none; margin-top: 10px; border-top: 1px solid #e2e4e3; padding-top: 6px; }
+  #diag textarea { width: 100%; height: 180px; font-family: Consolas, monospace; font-size: 11px; }
+  .pied { margin-top: 8px; font-size: 11px; color: #b4b6ba; display: flex; justify-content: space-between; }
+  .pied a { color: #77797c; cursor: pointer; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="tete">
+    <h1 id="titre">Recherche dans un signet</h1>
+    <div id="etat">Chargement…</div>
+  </div>
+  <div class="barre">
+    <input id="q" type="text" placeholder="Nom, référence, description… (plusieurs mots possibles)" />
+    <select id="filtre">
+      <option value="tout">Tout</option>
+      <option value="dossiers">Dossiers (signets)</option>
+      <option value="objets">Objets</option>
+    </select>
+  </div>
+  <div class="barre">
+    <button id="btnIndex" class="prim">Relire le signet</button>
+    <button id="btnStop" disabled="disabled">Arrêter</button>
+  </div>
+  <div id="progres"></div>
+  <div id="nb"></div>
+  <ul id="res" class="res"></ul>
+  <div id="diag">
+    <div><b>Diagnostic</b> – à m'envoyer si la recherche ne trouve rien
+      <button id="btnCopier" style="margin-left:8px">Copier</button></div>
+    <textarea id="diagTxt" readonly="readonly"></textarea>
+  </div>
+  <div class="pied"><span id="version">v0.4 (test, sans Excel) – aucune sauvegarde</span><a id="lienDiag">Diagnostic</a></div>
+</div>
+
+<script type="text/javascript">
+//<![CDATA[
+(function () {
+  "use strict";
+
+  var CONCURRENCE = 4;        // requetes simultanees vers 3DSpace
+  var PAGE = 50;              // taille de page des signets
+  var PROF_MAX = 20;          // profondeur maxi de l'arborescence
+  var MAX_DOSSIERS = 30000;   // garde-fou
+  var MAX_RESULTATS = 300;    // resultats affiches
+
+  var S = {
+    demo: false, WAF: null, space: "", ctx: "", root: "", dash: "", env: "",
+    noPaging: false, stop: false, enCours: false,
+    folders: {}, items: [], date: null,
+    diag: [], diagJson: null, demarre: false
+  };
+
+  function $(id) { return document.getElementById(id); }
+  function pref(nom, defaut) {
+    try { var v = window.widget && widget.getValue ? widget.getValue(nom) : null; if (v !== null && v !== undefined && String(v).trim() !== "") return String(v).trim(); } catch (e) {}
+    return defaut;
+  }
+  function log(msg) {
+    var l = new Date().toLocaleTimeString() + "  " + msg;
+    S.diag.push(l); if (S.diag.length > 300) S.diag.shift();
+    majDiag();
+  }
+  function majDiag() {
+    var t = "Plateforme 3DSpace : " + (S.space || "?") + "\nContexte : " + (S.ctx || "(aucun)") +
+      "\nSignet racine : " + S.root + "\nPagination : " + (S.noPaging ? "non" : "oui") +
+      "\nIndex : " + S.items.length + " elements, " + Object.keys(S.folders).length + " dossiers\n\n--- Journal ---\n" +
+      S.diag.join("\n") + "\n\n--- 1re reponse du signet racine (extrait) ---\n" +
+      (S.diagJson ? S.diagJson.slice(0, 15000) : "(pas encore recue)");
+    $("diagTxt").value = t;
+  }
+  function etat(t) { $("etat").textContent = t; }
+  function progres(t, err) { var p = $("progres"); p.textContent = t || ""; p.className = err ? "err" : ""; }
+
+  // ------------------------------------------------------------------
+  // Acces 3DSpace
+  // ------------------------------------------------------------------
+  function getJson(url, sansCtx) {
+    if (S.demo) return demoGet(url);
+    return new Promise(function (resolve, reject) {
+      var h = { "Accept": "application/json" };
+      if (S.ctx && !sansCtx) h.SecurityContext = S.ctx;
+      S.WAF.authenticatedRequest(url, {
+        method: "GET", type: "json", headers: h, timeout: 120000,
+        onComplete: function (data) {
+          if (typeof data === "string") { try { data = JSON.parse(data); } catch (e) {} }
+          resolve(data);
+        },
+        onFailure: function (err, rep) {
+          var msg = (err && (err.message || err.toString())) || "erreur";
+          var m = /\b([1-5]\d\d)\b/.exec(msg);
+          reject({ status: m ? +m[1] : 0, message: msg, rep: rep });
+        },
+        onTimeout: function () { reject({ status: 0, message: "delai depasse" }); }
+      });
+    });
+  }
+
+  function trouverSpace(Compass, pid) {
+    return new Promise(function (resolve, reject) {
+      var manuel = pref("SpaceUrl", "");
+      if (manuel) return resolve(manuel.replace(/\/+$/, ""));
+      Compass.getServiceUrl({
+        serviceName: "3DSpace", platformId: pid,
+        onComplete: function (r) {
+          var u = "";
+          if (typeof r === "string") u = r;
+          else if (Array.isArray(r) && r.length) {
+            var t = r.filter(function (x) { return x.platformId === pid; })[0] || r[0];
+            u = t.url;
+          } else if (r && r.url) u = r.url;
+          if (u) resolve(u.replace(/\/+$/, "")); else reject({ message: "URL 3DSpace introuvable" });
+        },
+        onFailure: function (e) { reject({ message: "Compass : " + (e && e.message || e) }); }
+      });
+    });
+  }
+
+  function trouverContexte() {
+    var p = pref("SecurityContext", "");
+    if (p) return Promise.resolve(p.indexOf("ctx::") === 0 ? p : "ctx::" + p);
+    var url = S.space + "/resources/modeler/pno/person?current=true&select=preferredcredentials&select=collabspaces";
+    return getJson(url, true).then(function (d) {
+      var pc = d && d.preferredcredentials;
+      if (pc && pc.role && pc.organization && pc.collabspace) {
+        return "ctx::" + pc.role.name + "." + pc.organization.name + "." + pc.collabspace.name;
+      }
+      log("Contexte prefere non trouve dans la reponse PNO");
+      return "";
+    }).catch(function (e) { log("PNO indisponible : " + e.message); return ""; });
+  }
+
+  // ------------------------------------------------------------------
+  // Lecture d'un signet (avec pagination si le serveur l'accepte)
+  // ------------------------------------------------------------------
+  function estDossier(ro) {
+    var t = String(ro.type || "") + " " + String(ro.relativePath || "");
+    return /workspace\s*vault|bookmark|dsbks/i.test(t);
+  }
+  function texte(v) { return v === null || v === undefined ? "" : (typeof v === "object" ? (v.name || v.value || "") : String(v)); }
+
+  function analyserSignet(data) {
+    var racine = data && data.member && data.member[0] ? data.member[0] : (data || {});
+    var nom = texte(racine.title) || texte(racine.name) || texte(racine.label);
+    var bruts = [];
+    (function parcourir(o, cle) {
+      if (!o || typeof o !== "object") return;
+      if (Array.isArray(o)) { o.forEach(function (x) { parcourir(x, cle); }); return; }
+      if (o.referencedObject) {
+        var ro = Array.isArray(o.referencedObject) ? o.referencedObject[0] : o.referencedObject;
+        if (ro) bruts.push(ro);
+        return;
+      }
+      if (o !== racine && cle && /sub.*book|children|folders|subfolders/i.test(cle) && (o.identifier || o.id || o.physicalid)) {
+        bruts.push(o);
+      }
+      Object.keys(o).forEach(function (k) { parcourir(o[k], k); });
+    })(data, "");
+    var items = bruts.map(function (ro) {
+      return {
+        i: texte(ro.identifier || ro.id || ro.physicalid),
+        n: texte(ro.name), t: texte(ro.title || ro.label), y: texte(ro.type),
+        r: texte(ro.revision), d: texte(ro.description), k: estDossier(ro) ? 1 : 0
+      };
+    }).filter(function (x) { return x.i; });
+    return { nom: nom, items: items };
+  }
+
+  function lireDossier(id, estRacine) {
+    var base = S.space + "/resources/v1/modeler/dsbks/dsbks:Bookmark/" + encodeURIComponent(id) + "?$mask=dsbks:BksMask.Items2";
+    var tous = [], vus = {}, nom = "", skip = 0, page = 0;
+    function suite() {
+      if (page++ > 400) return Promise.resolve();
+      var url = base + (S.noPaging ? "" : "&$top=" + PAGE + "&$skip=" + skip);
+      return getJson(url).then(function (data) {
+        if (estRacine && !S.diagJson) { try { S.diagJson = JSON.stringify(data, null, 1); } catch (e) {} }
+        var r = analyserSignet(data);
+        if (!nom) nom = r.nom;
+        var ajout = 0;
+        r.items.forEach(function (it) { if (!vus[it.i]) { vus[it.i] = 1; tous.push(it); ajout++; } });
+        if (S.noPaging || ajout === 0 || r.items.length < PAGE) return;
+        skip += PAGE;
+        return suite();
+      }, function (e) {
+        if (!S.noPaging && skip === 0 && e.status === 400) {
+          log("Pagination refusee (400), lecture sans $top/$skip");
+          S.noPaging = true; page = 0;
+          return suite();
+        }
+        throw e;
+      });
+    }
+    return suite().then(function () { return { nom: nom, items: tous }; });
+  }
+
+  // ------------------------------------------------------------------
+  // Indexation complete de l'arborescence
+  // ------------------------------------------------------------------
+  function indexer() {
+    if (S.enCours) return;
+    S.enCours = true; S.stop = false;
+    $("btnIndex").disabled = true; $("btnStop").disabled = false;
+    var folders = {}, items = [], vus = {}, file = [{ id: S.root, prof: 0 }];
+    folders[S.root] = { n: "Signet racine", p: null };
+    var actifs = 0, lus = 0, erreurs = 0, t0 = Date.now(), dernierAff = 0;
+    S.folders = folders; S.items = items;
+    log("Debut de l'indexation de " + S.root);
+
+    return new Promise(function (fin) {
+      function pompe() {
+        while (!S.stop && actifs < CONCURRENCE && file.length) {
+          var job = file.shift();
+          if (vus[job.id]) continue;
+          vus[job.id] = 1; actifs++;
+          (function (job) {
+            lireDossier(job.id, job.id === S.root).then(function (r) {
+              if (job.id === S.root && r.nom) { folders[S.root].n = r.nom; $("titre").textContent = "Recherche " + r.nom; }
+              r.items.forEach(function (it) {
+                it.f = job.id; items.push(it);
+                if (it.k && !vus[it.i] && !folders[it.i] && job.prof < PROF_MAX && Object.keys(folders).length < MAX_DOSSIERS) {
+                  folders[it.i] = { n: it.t || it.n, p: job.id };
+                  file.push({ id: it.i, prof: job.prof + 1 });
+                }
+              });
+            }).catch(function (e) {
+              erreurs++;
+              log("Erreur sur " + job.id + " : " + (e.status || "") + " " + e.message);
+            }).then(function () {
+              actifs--; lus++;
+              progres("Indexation : " + lus + " dossiers lus, " + file.length + " en attente, " + items.length + " éléments" +
+                (erreurs ? " – " + erreurs + " erreur(s)" : ""), erreurs > 0 && items.length === 0);
+              if (Date.now() - dernierAff > 1500) { dernierAff = Date.now(); rechercher(); }
+              pompe();
+            });
+          })(job);
+        }
+        if (actifs === 0 && (file.length === 0 || S.stop)) terminer();
+      }
+      function terminer() {
+        var s = Math.round((Date.now() - t0) / 1000);
+        S.enCours = false; S.date = new Date();
+        $("btnIndex").disabled = false; $("btnStop").disabled = true;
+        if (items.length === 0) {
+          progres("Aucun élément trouvé dans le signet. Ouvre « Diagnostic » en bas et envoie-moi le contenu.", true);
+          $("diag").style.display = "block";
+        } else {
+          progres((S.stop ? "Indexation arrêtée : " : "Index à jour : ") + items.length + " éléments dans " +
+            Object.keys(folders).length + " dossiers (" + s + " s)" + (erreurs ? ", " + erreurs + " erreur(s) – voir Diagnostic" : ""), erreurs > 0);
+        }
+        log("Fin : " + items.length + " elements, " + erreurs + " erreurs, " + s + " s");
+        afficherEtat(); rechercher(); fin();
+      }
+      pompe();
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // Aucune sauvegarde : l'index reste en memoire et disparait a la fermeture.
+  // Efface les index laisses par les versions de test precedentes (v0.1/v0.2).
+  // ------------------------------------------------------------------
+  function purgerAnciennesSauvegardes() {
+    try {
+      for (var i = localStorage.length - 1; i >= 0; i--) {
+        var k = localStorage.key(i);
+        if (k && k.indexOf("rpt_index_v1_") === 0) localStorage.removeItem(k);
+      }
+    } catch (e) {}
+  }
+  function afficherEtat() {
+    if (!S.date) { etat(S.demo ? "Mode démo" : ""); return; }
+    etat((S.demo ? "Mode démo – " : "") + "Lu le " + S.date.toLocaleDateString("fr-FR") + " à " +
+      S.date.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }) + " – " + S.items.length + " éléments");
+  }
+
+  // ------------------------------------------------------------------
+  // Recherche
+  // ------------------------------------------------------------------
+  function norm(s) { return String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase(); }
+  function compact(s) { return norm(s).replace(/[\s\-_.\/,;:]+/g, ""); }
+  function chemin(fid) {
+    var out = [], g = 0;
+    while (fid && S.folders[fid] && g++ < 60) { out.unshift({ id: fid, n: S.folders[fid].n }); fid = S.folders[fid].p; }
+    return out;
+  }
+  var cacheTxt = new WeakMap();
+  function texteRecherche(it) {
+    var c = cacheTxt.get(it);
+    if (c) return c;
+    var ch = chemin(it.f).map(function (x) { return x.n; }).join(" / ");
+    var brut = [it.n, it.t, it.r, it.d, it.y, ch].join(" | ");
+    c = { n: norm(brut), c: compact(brut), nom: norm(it.n + " " + it.t) };
+    cacheTxt.set(it, c);
+    return c;
+  }
+
+  function rechercher() {
+    var q = $("q").value.trim(), f = $("filtre").value, ul = $("res");
+    ul.innerHTML = "";
+    if (!q) { $("nb").textContent = S.items.length ? "Tape un texte pour chercher dans " + S.items.length + " éléments." : ""; return; }
+    var termes = q.split(/\s+/).filter(Boolean).map(function (t) { return { n: norm(t), c: compact(t) }; });
+    var res = [];
+    for (var i = 0; i < S.items.length; i++) {
+      var it = S.items[i];
+      if (f === "dossiers" && !it.k) continue;
+      if (f === "objets" && it.k) continue;
+      var tx = texteRecherche(it), ok = true, score = 0;
+      for (var j = 0; j < termes.length; j++) {
+        var t = termes[j];
+        if (tx.n.indexOf(t.n) < 0 && (!t.c || tx.c.indexOf(t.c) < 0)) { ok = false; break; }
+        if (tx.nom.indexOf(t.n) >= 0) score += 2;
+      }
+      if (ok) res.push({ it: it, s: score + (it.k ? 1 : 0) });
+    }
+    res.sort(function (a, b) { return b.s - a.s || String(a.it.t || a.it.n).localeCompare(String(b.it.t || b.it.n)); });
+    $("nb").textContent = res.length + " résultat(s)" + (res.length > MAX_RESULTATS ? " – " + MAX_RESULTATS + " premiers affichés, précise la recherche" : "");
+    res.slice(0, MAX_RESULTATS).forEach(function (r) { ul.appendChild(ligne(r.it, termes)); });
+  }
+
+  function surligner(el, txt, termes) {
+    var s = String(txt || ""), n = norm(s), zones = [];
+    termes.forEach(function (t) { var p = n.indexOf(t.n); if (t.n && p >= 0) zones.push([p, p + t.n.length]); });
+    zones.sort(function (a, b) { return a[0] - b[0]; });
+    var pos = 0;
+    zones.forEach(function (z) {
+      if (z[0] < pos) return;
+      el.appendChild(document.createTextNode(s.slice(pos, z[0])));
+      var m = document.createElement("mark"); m.textContent = s.slice(z[0], z[1]); el.appendChild(m);
+      pos = z[1];
+    });
+    el.appendChild(document.createTextNode(s.slice(pos)));
+  }
+
+  function ligne(it, termes) {
+    var li = document.createElement("li");
+    var ico = document.createElement("div"); ico.className = "ico"; ico.textContent = it.k ? "📁" : "📄";
+    var corps = document.createElement("div"); corps.className = "corps";
+    var nom = document.createElement("div"); nom.className = "nom";
+    surligner(nom, it.t || it.n, termes);
+    if (it.t && it.n && it.t !== it.n) { var sm = document.createElement("small"); sm.textContent = "  " + it.n; nom.appendChild(sm); }
+    corps.appendChild(nom);
+    var meta = [it.y, it.r ? "Rév. " + it.r : "", it.d].filter(Boolean).join(" · ");
+    if (meta) { var m = document.createElement("div"); m.className = "meta"; surligner(m, meta, termes); corps.appendChild(m); }
+    var ch = document.createElement("div"); ch.className = "chemin";
+    chemin(it.f).forEach(function (c, k) {
+      if (k) { var sp = document.createElement("span"); sp.className = "sep"; sp.textContent = "›"; ch.appendChild(sp); }
+      var a = document.createElement("a"); a.textContent = c.n; a.title = "Ouvrir ce dossier dans le Bookmark Editor";
+      a.onclick = function () { ouvrir(c.id); }; ch.appendChild(a);
+    });
+    corps.appendChild(ch);
+    var act = document.createElement("div"); act.className = "act";
+    var b1 = document.createElement("button"); b1.className = "prim";
+    if (it.k) { b1.textContent = "Ouvrir le signet"; b1.onclick = function () { ouvrir(it.i); }; }
+    else {
+      b1.textContent = "Ouvrir le signet"; b1.title = "Ouvre le signet qui contient cet objet"; b1.onclick = function () { ouvrir(it.f); };
+    }
+    act.appendChild(b1);
+    li.appendChild(ico); li.appendChild(corps); li.appendChild(act);
+    return li;
+  }
+
+  function lienSignet(id) {
+    var contenu = { data: { items: [{ objectId: id, contentId: "", envId: S.env }] } };
+    return S.dash + "#app:ENOFOL3_AP/content:X3DContentId=" + encodeURIComponent(JSON.stringify(contenu));
+  }
+  function ouvrir(id) {
+    var u = lienSignet(id);
+    log("Ouverture : " + u);
+    if (S.demo) {
+      progres("Mode démo : cet élément est fictif, son lien ne peut pas s'ouvrir. En mode démo, aucun lien n\u2019est réel.", true);
+    }
+    var ok = false;
+    try { if (window.widget && typeof widget.openURL === "function") { widget.openURL(u); ok = true; } } catch (e) { log("openURL : " + e.message); }
+    if (!ok) { try { ok = !!window.open(u, "_blank"); } catch (e) { log("window.open : " + e.message); } }
+    if (!ok) {
+      try { if (navigator.clipboard) navigator.clipboard.writeText(u); } catch (e) {}
+      progres("Le navigateur a bloqué l'ouverture. Le lien est copié : colle-le dans un nouvel onglet.", true);
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Demarrage
+  // ------------------------------------------------------------------
+  function lireReglages() {
+    S.root = pref("RootBookmarkId", "");
+    S.dash = pref("DashboardUrl", "").replace(/[#\/]+$/, "");
+    S.env = pref("EnvId", "OnPremise");
+  }
+  function brancherUI() {
+    var minuterie = null;
+    $("q").oninput = function () { clearTimeout(minuterie); minuterie = setTimeout(rechercher, 150); };
+    $("filtre").onchange = rechercher;
+    $("btnIndex").onclick = function () { indexer(); };
+    $("btnStop").onclick = function () { S.stop = true; log("Arret demande"); };
+    $("lienDiag").onclick = function () { var d = $("diag"); d.style.display = d.style.display === "block" ? "none" : "block"; majDiag(); };
+    $("btnCopier").onclick = function () {
+      var t = $("diagTxt"); t.select();
+      try { if (navigator.clipboard) navigator.clipboard.writeText(t.value); else document.execCommand("copy"); } catch (e) { document.execCommand("copy"); }
+    };
+  }
+  function apresConnexion() {
+    afficherEtat(); majDiag();
+    purgerAnciennesSauvegardes();
+    indexer();
+    $("q").focus();
+  }
+
+  function demarrerWidget() {
+    if (S.demarre) return; S.demarre = true;
+    lireReglages(); brancherUI();
+    if (!S.root || !S.dash) {
+      etat("");
+      progres("Réglages à faire : ouvre les préférences du widget (menu du widget > Préférences) et renseigne " +
+        "l'ID du signet racine et l'adresse du 3DDashboard, puis recharge le widget.", true);
+      return;
+    }
+    etat("Connexion à la plateforme…");
+    window.require(["DS/WAFData/WAFData", "DS/i3DXCompassServices/i3DXCompassServices"], function (WAF, Compass) {
+      S.WAF = WAF;
+      var pid = "";
+      try { pid = widget.getValue("x3dPlatformId") || ""; } catch (e) {}
+      trouverSpace(Compass, pid).then(function (u) {
+        S.space = u; log("3DSpace : " + u + " (plateforme " + (pid || "?") + ")");
+        return trouverContexte();
+      }).then(function (ctx) {
+        S.ctx = ctx; log("Contexte : " + (ctx || "aucun"));
+        apresConnexion();
+      }).catch(function (e) {
+        etat(""); progres("Connexion impossible : " + e.message, true); log("Echec connexion : " + e.message);
+        $("diag").style.display = "block";
+      });
+    }, function (err) {
+      progres("Modules 3DEXPERIENCE non chargés : ouvre la page via le widget « Run Your App ».", true);
+      log("require : " + err);
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // Mode demo (page ouverte hors 3DDashboard) : fausse arborescence
+  // ------------------------------------------------------------------
+  var DEMO = null;
+  function construireDemo() {
+    var arbre = {}, n = 0;
+    function id() { n++; return "DEMO" + ("0000000" + n).slice(-7); }
+    function dossier(titre, enfants) { var i = id(); arbre[i] = { t: titre, e: enfants || [] }; return { i: i, d: 1, t: titre }; }
+    function objet(titre, rev, desc) { return { i: id(), d: 0, t: titre, r: rev, desc: desc }; }
+    var projets = ["Projet Alpha", "Projet Beta", "Projet Gamma", "Projet Delta"];
+    var familles = ["Famille A", "Famille B"];
+    var fam = familles.map(function (f, a) {
+      return dossier(f, projets.map(function (pj, k) {
+        var ref = "REF-" + (100 + a * 10 + k);
+        return dossier(pj + " – " + ref, [
+          objet("Assemblage_" + ref, "A.1", "Assemblage principal " + pj),
+          objet("Piece-001_" + ref, "B.2", "Pièce 001"),
+          objet("Piece-002_" + ref, "A.3", "Pièce 002"),
+          dossier("Plans " + ref, [objet("PLAN_" + ref + "_01", "A", "Plan d'ensemble"), objet("PLAN_" + ref + "_02", "A", "Plan de détail")])
+        ]);
+      }));
+    });
+    arbre[S.root] = { t: "RACINE (démo)", e: fam };
+    return arbre;
+  }
+  function demoGet(url) {
+    if (!DEMO) DEMO = construireDemo();
+    var m = /dsbks:Bookmark\/([^?]+)\?/.exec(url), id = m ? decodeURIComponent(m[1]) : "";
+    var top = +((/\$top=(\d+)/.exec(url) || [])[1] || 1e9), skip = +((/\$skip=(\d+)/.exec(url) || [])[1] || 0);
+    var d = DEMO[id] || DEMO[S.root];
+    var membres = d.e.slice(skip, skip + top).map(function (x) {
+      return { referencedObject: {
+        identifier: x.i, type: x.d ? "Workspace Vault" : "VPMReference", title: x.t, name: x.d ? x.t : "prd-" + x.i.toLowerCase(),
+        revision: x.r || "", description: x.desc || "",
+        relativePath: x.d ? "/resources/v1/modeler/dsbks/dsbks:Bookmark/" + x.i : "/resources/v1/modeler/dseng/dseng:EngItem/" + x.i } };
+    });
+    return new Promise(function (r) { setTimeout(function () {
+      r({ totalItems: 1, member: [{ identifier: id, type: "Workspace Vault", title: d.t, name: d.t, items: { member: membres } }] });
+    }, 30); });
+  }
+  function demarrerDemo() {
+    if (S.demarre) return; S.demarre = true; S.demo = true;
+    lireReglages(); brancherUI();
+    S.root = S.root || "DEMORACINE"; S.dash = S.dash || "https://exemple.invalid/3ddashboard";
+    S.space = "(démo)"; S.ctx = "";
+    log("Mode demo : page ouverte hors 3DDashboard");
+    apresConnexion();
+  }
+
+  // Attente de l'objet "widget" fourni par 3DDashboard
+  var essais = 0;
+  (function attendre() {
+    if (window.widget && typeof widget.addEvent === "function" && typeof window.require === "function") {
+      widget.addEvent("onLoad", demarrerWidget);
+      setTimeout(demarrerWidget, 1500); // si onLoad est deja passe
+      return;
+    }
+    if (++essais > 30) { demarrerDemo(); return; }
+    setTimeout(attendre, 100);
+  })();
+})();
+//]]>
+</script>
+</body>
+</html>
