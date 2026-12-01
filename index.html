@@ -49,6 +49,7 @@
   .chemin a:hover { text-decoration: underline; }
   .chemin span.sep { color: #b4b6ba; margin: 0 3px; }
   .act { flex: 0 0 auto; display: flex; flex-direction: column; gap: 3px; }
+  .hors { font-size: 12px; color: #b4b6ba; font-style: italic; margin-top: 2px; }
   .act button { font-size: 12px; padding: 3px 7px; white-space: nowrap; }
   mark { background: #fde9a6; padding: 0; }
   #diag { display: none; margin-top: 10px; border-top: 1px solid #e2e4e3; padding-top: 6px; }
@@ -79,6 +80,10 @@
   </div>
   <div class="barre">
     <input id="q" type="text" placeholder="Nom, référence, description… (plusieurs mots possibles)" />
+    <select id="mode">
+      <option value="signet">Dans le signet</option>
+      <option value="base">Toute la base</option>
+    </select>
     <select id="filtre">
       <option value="tout">Tout</option>
       <option value="dossiers">Dossiers (signets)</option>
@@ -92,12 +97,13 @@
   <div id="progres"></div>
   <div id="nb"></div>
   <ul id="res" class="res"></ul>
+  <div style="text-align:center;margin:6px 0"><button id="btnPlus" style="display:none">Plus de résultats</button></div>
   <div id="diag">
     <div><b>Diagnostic</b> – à m'envoyer si la recherche ne trouve rien
       <button id="btnCopier" style="margin-left:8px">Copier</button></div>
     <textarea id="diagTxt" readonly="readonly"></textarea>
   </div>
-  <div class="pied"><span id="version">v0.5 – lecture seule, aucune sauvegarde</span><span><a id="lienConfig">Réglage</a> · <a id="lienDiag">Diagnostic</a></span></div>
+  <div class="pied"><span id="version">v0.7 – lecture seule, aucune sauvegarde</span><span><a id="lienConfig">Réglage</a> · <a id="lienDiag">Diagnostic</a></span></div>
 </div>
 
 <script type="text/javascript">
@@ -115,11 +121,12 @@
     demo: false, WAF: null, space: "", ctx: "", root: "", dash: "", env: "",
     noPaging: false, stop: false, enCours: false,
     folders: {}, items: [], date: null,
-    diag: [], diagJson: null, demarre: false
+    diag: [], diagJson: null, demarre: false,
+    pid: "", searchUrl: "", bq: "", bres: [], bstart: 0, bmatches: 0, bEnCours: false, bDiag: null, parId: null
   };
 
   function $(id) { return document.getElementById(id); }
-  var PARAMS = { RootBookmarkId: "signet", DashboardUrl: "dashboard", EnvId: "env", SecurityContext: "ctx", SpaceUrl: "space" };
+  var PARAMS = { RootBookmarkId: "signet", DashboardUrl: "dashboard", EnvId: "env", SecurityContext: "ctx", SpaceUrl: "space", SearchUrl: "search" };
   function paramUrl(cle) {
     try {
       var q = new URLSearchParams(window.location.search);
@@ -143,7 +150,9 @@
       "\nSignet racine : " + S.root + "\nPagination : " + (S.noPaging ? "non" : "oui") +
       "\nIndex : " + S.items.length + " elements, " + Object.keys(S.folders).length + " dossiers\n\n--- Journal ---\n" +
       S.diag.join("\n") + "\n\n--- 1re reponse du signet racine (extrait) ---\n" +
-      (S.diagJson ? S.diagJson.slice(0, 15000) : "(pas encore recue)");
+      (S.diagJson ? S.diagJson.slice(0, 15000) : "(pas encore recue)") +
+      "\n\n--- Recherche toute la base ---\nService : " + (S.searchUrl || "?") + "\n" +
+      (S.bDiag ? S.bDiag.slice(0, 8000) : "(pas encore de recherche)");
     $("diagTxt").value = t;
   }
   function etat(t) { $("etat").textContent = t; }
@@ -370,7 +379,108 @@
     return c;
   }
 
+  // ------------------------------------------------------------------
+  // Recherche dans toute la base (moteur 3DSearch, lecture seule)
+  // ------------------------------------------------------------------
+  function trouverSearch(Compass, pid) {
+    return new Promise(function (resolve) {
+      var manuel = pref("SearchUrl", "");
+      if (manuel) return resolve(manuel.replace(/\/+$/, ""));
+      try {
+        Compass.getServiceUrl({
+          serviceName: "3DSearch", platformId: pid,
+          onComplete: function (r) {
+            var u = "";
+            if (typeof r === "string") u = r;
+            else if (Array.isArray(r) && r.length) { var t = r.filter(function (x) { return x.platformId === pid; })[0] || r[0]; u = t.url; }
+            else if (r && r.url) u = r.url;
+            resolve((u || "").replace(/\/+$/, ""));
+          },
+          onFailure: function (e) { log("3DSearch introuvable : " + (e && e.message || e)); resolve(""); }
+        });
+      } catch (e) { log("3DSearch : " + e.message); resolve(""); }
+    });
+  }
+  function postJson(url, corps) {
+    if (S.demo) return demoSearch(corps);
+    return new Promise(function (resolve, reject) {
+      S.WAF.authenticatedRequest(url, {
+        method: "POST", type: "json", data: JSON.stringify(corps), timeout: 120000,
+        headers: { "Content-Type": "application/json", "Accept": "application/json" },
+        onComplete: function (d) { if (typeof d === "string") { try { d = JSON.parse(d); } catch (e) {} } resolve(d); },
+        onFailure: function (err) {
+          var msg = (err && (err.message || err.toString())) || "erreur", m = /\b([1-5]\d\d)\b/.exec(msg);
+          reject({ status: m ? +m[1] : 0, message: msg });
+        },
+        onTimeout: function () { reject({ status: 0, message: "delai depasse" }); }
+      });
+    });
+  }
+  function attrs(r) {
+    var a = {};
+    (r.attributes || []).forEach(function (x) { var v = x.value; if (Array.isArray(v)) v = v[0]; if (a[x.name] === undefined) a[x.name] = v; });
+    return a;
+  }
+  function rechercherBase(nouvelle) {
+    var q = $("q").value.trim();
+    if (nouvelle) { S.bq = q; S.bres = []; S.bstart = 0; S.bmatches = 0; }
+    if (!S.bq || S.bq.length < 2) { afficherBase(); return; }
+    if (!S.searchUrl && !S.demo) { progres("Le service de recherche 3DSearch n'a pas été trouvé (voir Diagnostic).", true); return; }
+    var tenant = S.pid || S.env, demande = S.bq;
+    var corps = {
+      label: "rch-" + Date.now(), locale: "fr", query: demande,
+      select_predicate: ["ds6w:label", "ds6w:type", "ds6w:description", "ds6w:identifier", "ds6wg:revision",
+        "ds6w:modified", "ds6w:responsible", "ds6w:status", "physicalid"],
+      order_by: "desc", order_field: "relevance", nresults: 100, start: String(S.bstart),
+      source: ["3dspace"], tenant: tenant, with_indexing_date: false, with_nls: true
+    };
+    if (S.ctx) corps.login = { "3dspace": { SecurityContext: S.ctx } };
+    var url = S.searchUrl + "/search?xrequestedwith=xmlhttprequest&tenant=" + encodeURIComponent(tenant);
+    S.bEnCours = true; progres("Recherche dans toute la base…");
+    postJson(url, corps).then(function (d) {
+      if (demande !== S.bq) return;          // une autre recherche a ete lancee entre-temps
+      if (!S.bDiag) { try { S.bDiag = JSON.stringify(d, null, 1); } catch (e) {} }
+      var res = (d && d.results) || [];
+      res.forEach(function (r) {
+        var a = attrs(r), id = a.resourceid || a.physicalid || r.resourceid || "";
+        var typ = String(a["ds6w:type"] || "");
+        S.bres.push({ i: id, n: String(a["ds6w:identifier"] || ""), t: String(a["ds6w:label"] || ""), y: typ,
+          r: String(a["ds6wg:revision"] || ""), d: String(a["ds6w:description"] || ""),
+          m: String(a["ds6w:modified"] || "").slice(0, 10), p: String(a["ds6w:responsible"] || ""),
+          k: /workspace\s*vault|bookmark|signet/i.test(typ) ? 1 : 0, base: 1 });
+      });
+      S.bmatches = (d && d.infos && +d.infos.nmatches) || S.bres.length;
+      S.bstart += res.length;
+      progres(""); S.bEnCours = false; afficherBase();
+    }).catch(function (e) {
+      S.bEnCours = false;
+      progres("Recherche impossible : " + (e.status || "") + " " + e.message + " (voir Diagnostic)", true);
+      log("Recherche base : " + (e.status || "") + " " + e.message);
+    });
+  }
+  function rangements(id) {
+    if (!S.parId || S.parId.n !== S.items.length) {
+      var m = {};
+      S.items.forEach(function (it) { (m[it.i] = m[it.i] || []).push(it.f); });
+      S.parId = { n: S.items.length, m: m };
+    }
+    return S.parId.m[id] || [];
+  }
+  function afficherBase() {
+    var ul = $("res"), f = $("filtre").value;
+    ul.innerHTML = "";
+    $("btnPlus").style.display = "none";
+    if (!S.bq) { $("nb").textContent = "Tape au moins 2 caractères pour chercher dans toute la base 3DEXPERIENCE."; return; }
+    var termes = S.bq.split(/\s+/).filter(Boolean).map(function (t) { return { n: norm(t), c: compact(t) }; });
+    var liste = S.bres.filter(function (it) { return !(f === "dossiers" && !it.k) && !(f === "objets" && it.k); });
+    $("nb").textContent = S.bmatches + " résultat(s) dans toute la base – " + S.bres.length + " chargé(s)";
+    liste.forEach(function (it) { ul.appendChild(ligne(it, termes)); });
+    if (S.bres.length < S.bmatches) $("btnPlus").style.display = "inline-block";
+  }
+
   function rechercher() {
+    if ($("mode").value === "base") { afficherBase(); return; }
+    $("btnPlus").style.display = "none";
     var q = $("q").value.trim(), f = $("filtre").value, ul = $("res");
     ul.innerHTML = "";
     if (!q) { $("nb").textContent = S.items.length ? "Tape un texte pour chercher dans " + S.items.length + " éléments." : ""; return; }
@@ -415,20 +525,30 @@
     surligner(nom, it.t || it.n, termes);
     if (it.t && it.n && it.t !== it.n) { var sm = document.createElement("small"); sm.textContent = "  " + it.n; nom.appendChild(sm); }
     corps.appendChild(nom);
-    var meta = [it.y, it.r ? "Rév. " + it.r : "", it.d].filter(Boolean).join(" · ");
+    var meta = [it.y, it.r ? "Rév. " + it.r : "", it.d, it.m ? "Modifié le " + it.m : "", it.p].filter(Boolean).join(" · ");
+    var dossierParent = it.f;
+    if (it.base) { var rg = rangements(it.i); dossierParent = rg.length ? rg[0] : null; }
     if (meta) { var m = document.createElement("div"); m.className = "meta"; surligner(m, meta, termes); corps.appendChild(m); }
     var ch = document.createElement("div"); ch.className = "chemin";
-    chemin(it.f).forEach(function (c, k) {
+    chemin(dossierParent).forEach(function (c, k) {
       if (k) { var sp = document.createElement("span"); sp.className = "sep"; sp.textContent = "›"; ch.appendChild(sp); }
       var a = document.createElement("a"); a.textContent = c.n; a.title = "Ouvrir ce dossier dans le Bookmark Editor";
       a.onclick = function () { ouvrir(c.id); }; ch.appendChild(a);
     });
     corps.appendChild(ch);
+    if (it.base && !it.k && !dossierParent) {
+      var h = document.createElement("div"); h.className = "hors";
+      h.textContent = S.root && S.items.length ? "Pas rangé dans le signet lu" : "Emplacement dans les signets inconnu";
+      corps.appendChild(h);
+    }
     var act = document.createElement("div"); act.className = "act";
     var b1 = document.createElement("button"); b1.className = "prim";
     if (it.k) { b1.textContent = "Ouvrir le signet"; b1.onclick = function () { ouvrir(it.i); }; }
-    else {
-      b1.textContent = "Ouvrir le signet"; b1.title = "Ouvre le signet qui contient cet objet"; b1.onclick = function () { ouvrir(it.f); };
+    else if (dossierParent) {
+      b1.textContent = "Ouvrir le signet"; b1.title = "Ouvre le signet qui contient cet objet"; b1.onclick = function () { ouvrir(dossierParent); };
+    } else {
+      b1.textContent = "Ouvrir l'objet"; b1.title = "Ouvre l'objet dans 3DDashboard (l'application est proposée par la plateforme)";
+      b1.onclick = function () { ouvrirObjet(it.i); };
     }
     act.appendChild(b1);
     li.appendChild(ico); li.appendChild(corps); li.appendChild(act);
@@ -439,8 +559,10 @@
     var contenu = { data: { items: [{ objectId: id, contentId: "", envId: S.env }] } };
     return S.dash + "#app:ENOFOL3_AP/content:X3DContentId=" + encodeURIComponent(JSON.stringify(contenu));
   }
-  function ouvrir(id) {
-    var u = lienSignet(id);
+  function ouvrirObjet(id) { ouvrirLien(S.dash + "#content:X3DContentId=" +
+    encodeURIComponent(JSON.stringify({ data: { items: [{ objectId: id, contentId: "", envId: S.env }] } }))); }
+  function ouvrir(id) { ouvrirLien(lienSignet(id)); }
+  function ouvrirLien(u) {
     log("Ouverture : " + u);
     if (S.demo) {
       progres("Mode démo : cet élément est fictif, son lien ne peut pas s'ouvrir. En mode démo, aucun lien n\u2019est réel.", true);
@@ -461,6 +583,8 @@
     S.root = pref("RootBookmarkId", "");
     S.dash = pref("DashboardUrl", "").replace(/[#\/]+$/, "");
     S.env = pref("EnvId", "OnPremise");
+    if (!S.root) { $("mode").value = "base"; $("mode").options[0].disabled = true; $("btnIndex").style.display = "none"; }
+    else if (paramUrl("base")) $("mode").value = "base";
   }
   function analyserLien(l) {
     l = String(l || "").trim();
@@ -496,7 +620,17 @@
       this.textContent = "Copié !";
     };
     var minuterie = null;
-    $("q").oninput = function () { clearTimeout(minuterie); minuterie = setTimeout(rechercher, 150); };
+    $("q").oninput = function () {
+      clearTimeout(minuterie);
+      if ($("mode").value === "base") minuterie = setTimeout(function () { rechercherBase(true); }, 700);
+      else minuterie = setTimeout(rechercher, 150);
+    };
+    $("q").onkeydown = function (e) { if ((e.key === "Enter" || e.keyCode === 13) && $("mode").value === "base") { clearTimeout(minuterie); rechercherBase(true); } };
+    $("mode").onchange = function () {
+      if (this.value === "base") { if ($("q").value.trim() !== S.bq) rechercherBase(true); else afficherBase(); }
+      else rechercher();
+    };
+    $("btnPlus").onclick = function () { if (!S.bEnCours) rechercherBase(false); };
     $("filtre").onchange = rechercher;
     $("btnIndex").onclick = function () { indexer(); };
     $("btnStop").onclick = function () { S.stop = true; log("Arret demande"); };
@@ -509,16 +643,16 @@
   function apresConnexion() {
     afficherEtat(); majDiag();
     purgerAnciennesSauvegardes();
-    indexer();
+    if (S.root) indexer(); else { progres("Recherche dans toute la base prête."); rechercher(); }
     $("q").focus();
   }
 
   function demarrerWidget() {
     if (S.demarre) return; S.demarre = true;
     lireReglages(); brancherUI();
-    if (!S.root || !S.dash) {
+    if (!S.dash) {
       etat("");
-      progres("Réglage à faire : colle ci-dessus le lien du signet racine, puis mets le lien généré dans Run Your App.", true);
+      progres("Réglage à faire : colle ci-dessus le lien d'un signet, puis mets le lien généré dans Run Your App.", true);
       montrerConfig();
       return;
     }
@@ -527,8 +661,12 @@
       S.WAF = WAF;
       var pid = "";
       try { pid = widget.getValue("x3dPlatformId") || ""; } catch (e) {}
+      S.pid = pid;
       trouverSpace(Compass, pid).then(function (u) {
         S.space = u; log("3DSpace : " + u + " (plateforme " + (pid || "?") + ")");
+        return trouverSearch(Compass, pid);
+      }).then(function (su) {
+        S.searchUrl = su; log("3DSearch : " + (su || "introuvable"));
         return trouverContexte();
       }).then(function (ctx) {
         S.ctx = ctx; log("Contexte : " + (ctx || "aucun"));
@@ -583,11 +721,31 @@
       r({ totalItems: 1, member: [{ identifier: id, type: "Workspace Vault", title: d.t, name: d.t, items: { member: membres } }] });
     }, 30); });
   }
+  function demoSearch(corps) {
+    if (!DEMO) DEMO = construireDemo();
+    var pool = [];
+    Object.keys(DEMO).forEach(function (k) { DEMO[k].e.forEach(function (x) { pool.push(x); }); });
+    for (var i = 1; i <= 140; i++) pool.push({ i: "HORS" + ("000" + i).slice(-4), d: 0, t: "Piece-hors-signet-" + i + " Projet " + (i % 2 ? "Beta" : "Omega"), r: "A", desc: "Objet non range dans le signet" });
+    var termes = String(corps.query).split(/\s+/).map(norm).filter(Boolean);
+    var tr = pool.filter(function (x) { var h = norm(x.t + " " + (x.desc || "")); return termes.every(function (t) { return h.indexOf(t) >= 0; }); });
+    var st = +corps.start || 0;
+    var page = tr.slice(st, st + corps.nresults).map(function (x) {
+      return { attributes: [
+        { name: "resourceid", value: x.i }, { name: "ds6w:label", value: x.t },
+        { name: "ds6w:type", value: x.d ? "Workspace Vault" : "Physical Product" },
+        { name: "ds6w:identifier", value: "prd-" + x.i.toLowerCase() }, { name: "ds6wg:revision", value: x.r || "" },
+        { name: "ds6w:description", value: x.desc || "" }, { name: "ds6w:modified", value: "2026-11-28T10:00:00Z" },
+        { name: "ds6w:responsible", value: "utilisateur.demo" } ] };
+    });
+    return new Promise(function (r) { setTimeout(function () { r({ results: page, infos: { nmatches: tr.length, nresults: page.length } }); }, 200); });
+  }
   function demarrerDemo() {
     if (S.demarre) return; S.demarre = true; S.demo = true;
     lireReglages(); brancherUI();
     if (!S.root) montrerConfig();
-    S.root = S.root || "DEMORACINE"; S.dash = S.dash || "https://exemple.invalid/3ddashboard";
+    S.root = S.root || "DEMORACINE";
+    $("mode").options[0].disabled = false; $("btnIndex").style.display = "";
+    if (!paramUrl("base")) $("mode").value = "signet"; S.dash = S.dash || "https://exemple.invalid/3ddashboard";
     S.space = "(démo)"; S.ctx = "";
     log("Mode demo : page ouverte hors 3DDashboard");
     apresConnexion();
@@ -596,6 +754,7 @@
   // Attente de l'objet "widget" fourni par 3DDashboard
   var essais = 0;
   (function attendre() {
+    if (paramUrl("demo")) { demarrerDemo(); return; } // ?demo=1 : test de la recherche sans signet
     if (typeof window.require === "function") {
       var aWidget = window.widget && typeof widget.addEvent === "function";
       if (aWidget) widget.addEvent("onLoad", demarrerWidget);
